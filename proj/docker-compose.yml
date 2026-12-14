@@ -1,0 +1,90 @@
+# Runs everything: MongoDB + backend (5000) + AI Support Service (5001) + frontend (3000).
+#   1. cp .env.example .env     (then fill in the secrets)
+#   2. docker compose up --build
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # ---- Existing e-commerce backend: users, products, cart, orders, OTP, refunds ----
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      PORT: 5000
+      MONGO_URI: mongodb://mongo:27017/ecommerceDB
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      OTP_SECRET: ${OTP_SECRET:?Set OTP_SECRET in .env}
+      PIN_SECRET: ${PIN_SECRET:?Set PIN_SECRET in .env}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
+      # Secret protecting the backend's /internal API (AI service uses the same value).
+      BACKEND_INTERNAL_KEY: ${BACKEND_INTERNAL_KEY:?Set BACKEND_INTERNAL_KEY in .env}
+      # Secret this backend sends to the AI service.
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:?Set AI_INTERNAL_KEY in .env}
+      # Setting this turns the AI Support Service ON and the old built-in chat OFF.
+      AI_SERVICE_URL: http://ai-support-service:5001
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@yourstore.com}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # ---- AI Support Service: AI chat, staff AI, live chat, tickets (own database) ----
+  ai-support-service:
+    build: ./ai-support-service
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      PORT: 5001
+      MONGO_URI: mongodb://mongo:27017/aiSupportDB
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      BACKEND_URL: http://backend:5000
+      BACKEND_INTERNAL_KEY: ${BACKEND_INTERNAL_KEY:?Set BACKEND_INTERNAL_KEY in .env}
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:?Set AI_INTERNAL_KEY in .env}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        REACT_APP_API_URL: http://localhost:5000
+        REACT_APP_SUPPORT_API_URL: http://localhost:5001
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+      - ai-support-service
+
+volumes:
+  mongo-data:
